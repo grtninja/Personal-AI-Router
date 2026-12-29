@@ -2930,10 +2930,21 @@ func (p *Proxy) handleMessage(msg *Message) {
 			return
 		}
 		p.codec.Respond(msg.ID, map[string]bool{"ok": true})
+	case "facade/capabilities":
+		// A no-bind capability query lets a local proof refuse old binaries
+		// that silently ignore loopbackOnly and would otherwise bind wildcard.
+		var params struct {
+			Engine string `json:"engine"`
+		}
+		if err := json.Unmarshal(msg.Params, &params); err != nil || params.Engine != engines.NameMemryX {
+			p.codec.RespondError(msg.ID, -32602, "facade/capabilities requires engine memryx")
+			return
+		}
+		p.codec.Respond(msg.ID, map[string]any{"engine": engines.NameMemryX, "loopbackOnly": true})
 	case "facade/enable":
 		var params enableFacadeParams
 		if err := json.Unmarshal(msg.Params, &params); err != nil {
-			p.codec.RespondError(msg.ID, -32602, "invalid params: expected {\"engine\",\"port\",\"aliasAddresses\",\"ignorePersistedPort\"}")
+			p.codec.RespondError(msg.ID, -32602, "invalid params: expected {\"engine\",\"port\",\"aliasAddresses\",\"ignorePersistedPort\",\"loopbackOnly\"}")
 			return
 		}
 		result, err := p.enableFacade(params)

@@ -77,6 +77,9 @@ parameter, because one flag cannot carry multiple engines' plans.
 | `port` | per engine, see below | HTTP listen port for request forwarding. Must be 1–65535, or omitted for the engine's standalone default. `0` means "the default" rather than "pick an ephemeral port", and any other out-of-range value is rejected, because the facade announces the requested port in its `ready` notification and the broker would be told `0`. |
 | `aliasAddresses` | *(empty)* | Optional secondary `host:port` values for the same routing handler, one per loopback family so `localhost` resolves either way. Only literal loopback addresses are accepted; the broker uses this for a safe inherited local `OLLAMA_HOST`, and the aliases are not advertised to peers. Accepted only for an engine with an inherited host variable — today Ollama alone — and rejected for any other. |
 | `ignorePersistedPort` | `false` | Use `port` even when a saved port exists (used by broker-managed startup) |
+| `loopbackOnly` | `false` | For MemryX only, bind the primary HTTP facade to IPv4 loopback (`127.0.0.1`). The scope is fixed for that facade's lifetime and applies to startup and `set-port`; re-enabling with a different scope is rejected. When active, the enable result includes `"loopbackOnly":true`. Other engines keep their existing wildcard bind behavior and reject `true`. The option is for local-only use; it does not expose this listener to remote peers and must be requested again when enabling a new facade. |
+
+For a local-only proof, first call `facade/capabilities` with `{"engine":"memryx"}`. A supporting proxy replies `{"engine":"memryx","loopbackOnly":true}` without opening any listener. Only then call `facade/enable` with `loopbackOnly:true`; an older proxy may ignore unknown enable fields, so an absent or rejected capability must stop the proof before enabling a facade. This query changes no runtime state.
 
 ### What differs per engine
 

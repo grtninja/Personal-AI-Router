@@ -57,6 +57,10 @@ type facade struct {
 	// never mutated, so every read is safe without a lock.
 	profile engineProfile
 
+	// loopbackOnly is fixed before this facade is published and governs every
+	// primary listener bind for its lifetime.
+	loopbackOnly bool
+
 	// portMu serializes durable rebinds without blocking routing during storage I/O.
 	portMu sync.Mutex
 
@@ -140,6 +144,9 @@ type enableFacadeParams struct {
 	AliasAddresses []string `json:"aliasAddresses,omitempty"`
 	// IgnorePersistedPort uses Port even when this engine has a persisted one.
 	IgnorePersistedPort bool `json:"ignorePersistedPort,omitempty"`
+	// LoopbackOnly restricts the primary listener to IPv4 loopback. Only the
+	// typed MemryX facade supports this opt-in.
+	LoopbackOnly bool `json:"loopbackOnly,omitempty"`
 }
 
 // facadeWithdrawGrace bounds the teardown of a facade whose bring-up failed.
@@ -160,8 +167,9 @@ var errFacadeBindFailed = stderrors.New("facade bind failed")
 // request, not a command. Reading the outcome from the response lets the caller
 // finish its port transaction without waiting for a notification.
 type enableFacadeResult struct {
-	Engine string `json:"engine"`
-	Port   int    `json:"port"`
+	Engine       string `json:"engine"`
+	Port         int    `json:"port"`
+	LoopbackOnly bool   `json:"loopbackOnly,omitempty"`
 }
 
 // enableFacade brings up one engine's facade and reports the port it bound.
@@ -190,12 +198,18 @@ func (p *Proxy) enableFacade(params enableFacadeParams) (enableFacadeResult, err
 			"alias addresses are not supported for engine %q: it has no inherited host variable for the alias to stand in for",
 			profile.Name)
 	}
+	if params.LoopbackOnly && profile.Name != engines.NameMemryX {
+		return enableFacadeResult{}, fmt.Errorf("loopbackOnly is only supported for engine %q", engines.NameMemryX)
+	}
 
 	p.facadeMu.Lock()
 	defer p.facadeMu.Unlock()
 
 	if existing := p.facades[profile.Name]; existing != nil {
-		return enableFacadeResult{Engine: profile.Name, Port: existing.port}, nil
+		if existing.loopbackOnly != params.LoopbackOnly {
+			return enableFacadeResult{}, fmt.Errorf("facade %q is already enabled with loopbackOnly=%t", profile.Name, existing.loopbackOnly)
+		}
+		return enableFacadeResult{Engine: profile.Name, Port: existing.port, LoopbackOnly: existing.loopbackOnly}, nil
 	}
 
 	requested := params.Port
@@ -211,6 +225,7 @@ func (p *Proxy) enableFacade(params enableFacadeParams) (enableFacadeResult, err
 	}
 
 	f := newFacade(p, profile, NewDiscovery(), port)
+	f.loopbackOnly = params.LoopbackOnly
 	for _, address := range params.AliasAddresses {
 		if err := f.setLoopbackAlias(address); err != nil {
 			return enableFacadeResult{}, fmt.Errorf("invalid alias address %q: %w", address, err)
@@ -258,7 +273,7 @@ func (p *Proxy) enableFacade(params enableFacadeParams) (enableFacadeResult, err
 		return enableFacadeResult{}, err
 	}
 	started = true
-	return enableFacadeResult{Engine: profile.Name, Port: f.port}, nil
+	return enableFacadeResult{Engine: profile.Name, Port: f.port, LoopbackOnly: f.loopbackOnly}, nil
 }
 
 func (f *facade) SelectedID() string {
@@ -393,7 +408,19 @@ func (f *facade) notify(method string, params any) error {
 // notification before the process exits. The caller is responsible for
 // closing the returned listener if it doesn't hand it to serveHTTP.
 func (f *facade) listen() (net.Listener, error) {
-	return net.Listen("tcp", fmt.Sprintf(":%d", f.port))
+	return f.listenPort(f.port)
+}
+
+// listenPort is the single primary bind path for startup and port rebinds.
+func (f *facade) listenPort(port int) (net.Listener, error) {
+	return net.Listen("tcp", f.listenAddress(port))
+}
+
+func (f *facade) listenAddress(port int) string {
+	if f.loopbackOnly {
+		return net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
+	}
+	return net.JoinHostPort("", strconv.Itoa(port))
 }
 
 // start brings this facade up: bind, reserve the alias, announce readiness,
@@ -785,7 +812,7 @@ func (f *facade) swapListener(newPort int) (bool, error) {
 	if newPort == port {
 		return false, savePersistedPort(f.profile, newPort)
 	}
-	newLn, err := net.Listen("tcp", fmt.Sprintf(":%d", newPort))
+	newLn, err := f.listenPort(newPort)
 	if err != nil {
 		return false, fmt.Errorf("failed to bind port %d: %w", newPort, err)
 	}

@@ -147,6 +147,22 @@ def port_free(port):
         return sock.connect_ex(("127.0.0.1",port))!=0
 
 
+def enable_isolated_loopback(ipc,facade_port):
+    # Older proxies ignore unknown facade/enable fields and could bind wildcard.
+    # Discover support without enabling anything, and fail before the bind.
+    try:
+        caps=ipc.call("facade/capabilities",{"engine":"memryx"})
+    except Failure as exc:
+        raise Failure(502,"Proxy lacks verified loopback-only capability; no facade enabled") from exc
+    if not isinstance(caps,dict) or caps.get("engine")!="memryx" or caps.get("loopbackOnly") is not True:
+        raise Failure(502,"Proxy lacks verified loopback-only capability; no facade enabled")
+    enabled=ipc.call("facade/enable",{"engine":"memryx","port":facade_port,
+                                       "ignorePersistedPort":True,"loopbackOnly":True})
+    if (not isinstance(enabled,dict) or enabled.get("engine")!="memryx"
+            or enabled.get("port")!=facade_port or enabled.get("loopbackOnly") is not True):
+        raise Failure(502,"Isolated facade did not acknowledge the loopback-only bind")
+
+
 def run_isolated(executable,backend_port,facade_port,model,tensor):
     """Start one supplied proxy only; use throwaway state and local IPC registration."""
     if not (1<=backend_port<=65535 and 1<=facade_port<=65535 and backend_port!=facade_port):
@@ -172,9 +188,7 @@ def run_isolated(executable,backend_port,facade_port,model,tensor):
              text=True,encoding="utf-8",creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0))
         ipc=ProxyIPC(child)
         try:
-            enabled=ipc.call("facade/enable",{"engine":"memryx","port":facade_port,"ignorePersistedPort":True})
-            if enabled!={"engine":"memryx","port":facade_port}:
-                raise Failure(502,"Isolated facade bound an unexpected port")
+            enable_isolated_loopback(ipc,facade_port)
             accepted=ipc.call("memryx:node/set-local-backend",{"engine":"memryx","host":"127.0.0.1",
                               "port":backend_port,"healthy":True})
             if accepted!={"ok":True}:raise Failure(502,"Isolated local backend rejected")

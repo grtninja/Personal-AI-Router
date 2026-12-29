@@ -4,7 +4,7 @@
 import copy, os, threading, unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest.mock import patch
-from verify_proxy import run as verify_proxy, report_teardown
+from verify_proxy import run as verify_proxy, report_teardown, enable_isolated_loopback
 from memryx_adapter import Api,Capability,Failure,RegistryBackend,NexusBackend,CAPS,flatten,safe_base,json_url,nexus_input_contract,nexus_tensor
 class SchemaTests(unittest.TestCase):
  def test_typed_tensor_bounds(self):
@@ -178,6 +178,26 @@ class NexusContractTests(unittest.TestCase):
    with patch("memryx_adapter.json_url",side_effect=upstream):
     with self.assertRaises(Failure):backend.infer(self.c,self.values)
   self.assertEqual(len(calls),2);self.assertTrue(calls[1]["close"])
+class LoopbackProofCapabilityTests(unittest.TestCase):
+ def test_legacy_or_unverified_proxy_fails_before_enable(self):
+  for caps in (Failure(502,"method not found"),None,{}, {"engine":"memryx","loopbackOnly":False}, {"engine":"memryx","loopbackOnly":1}):
+   calls=[]
+   class IPC:
+    def call(self,method,params):
+     calls.append((method,params))
+     if isinstance(caps,Exception):raise caps
+     return caps
+   with self.assertRaises(Failure):enable_isolated_loopback(IPC(),19000)
+   self.assertEqual(calls,[("facade/capabilities",{"engine":"memryx"})])
+ def test_capability_precedes_explicit_loopback_enable(self):
+  calls=[]
+  class IPC:
+   def call(self,method,params):
+    calls.append((method,params))
+    return {"engine":"memryx","loopbackOnly":True,**({"port":19000} if method=="facade/enable" else {})}
+  enable_isolated_loopback(IPC(),19000)
+  self.assertEqual(calls,[("facade/capabilities",{"engine":"memryx"}),("facade/enable",{"engine":"memryx","port":19000,"ignorePersistedPort":True,"loopbackOnly":True})])
+
 class ProofTeardownTests(unittest.TestCase):
  def test_result_preserved_and_full_proof_fails_for_nonzero_child_exit(self):
   delivered={"landmark_count":21,"output_count":128,"typed_workload_lifecycle_observed":True}
